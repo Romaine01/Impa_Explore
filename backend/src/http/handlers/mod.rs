@@ -1,2 +1,16 @@
+pub mod accounts;
+pub mod booking_operations;
+pub mod bookings;
 pub mod destinations;
+pub mod guide_applications;
+pub mod guide_gallery;
+pub mod itinerary_management;
+pub mod marketplace_management;
+pub mod notifications;
+pub mod public_catalog;
+pub mod reports;
+pub mod resend_webhooks;
+pub mod reviews;
+pub mod safety;
 pub mod welcome;
+pub mod workspaces;

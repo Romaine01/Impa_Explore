@@ -10,6 +10,7 @@ pub struct DestinationSummary {
     pub slug: String,
     pub title: String,
     pub summary: String,
+    #[serde(default)]
     pub locale: String,
 }
 
@@ -27,7 +28,7 @@ pub async fn published_destinations() -> Result<Vec<DestinationSummary>, Box<dyn
         .database("impaexplore")
         .collection::<DestinationSummary>("destinations");
     let mut cursor = collection
-        .find(doc! { "published": true, "closed": { "$ne": true } })
+        .find(doc! { "published": true, "closed": { "$ne": true }, "archived": { "$ne": true } })
         .sort(doc! { "title": 1, "slug": 1 })
         .limit(20)
         .await?;

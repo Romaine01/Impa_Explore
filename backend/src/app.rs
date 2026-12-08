@@ -1,9 +1,12 @@
 use laravel::foundation::ApplicationBuilder;
-use laravel::{Application, inertia, model};
+use laravel::{Application, inertia};
 
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
-use crate::models::User;
 use crate::routes;
+use crate::services::notifications::ResendOutbox;
+use crate::services::{accounts::MongoUsers, cache::MongoCache, sessions::MongoSessions};
+use laravel::config::mail::MailerConfig;
+use laravel::validation::PasswordRule;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -11,13 +14,40 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
+        .with_config(|config, _env| {
+            config.mail.default = "impa_resend".into();
+            config.mail.mailers.clear();
+            config
+                .mail
+                .add_mailer("impa_resend", MailerConfig::custom("impa_resend"));
+        })
         .with_auth(|auth, _| {
-            auth.session::<model::Users<User>>();
+            auth.session::<MongoUsers>();
+        })
+        .with_services(|app| {
+            app.instance(
+                PasswordRule::min(12)
+                    .max(128)
+                    .letters()
+                    .mixed_case()
+                    .numbers()
+                    .symbols(),
+            );
+            app.sessions().extend("mongo", |_app| async { Ok(MongoSessions) });
+            app.cache()
+                .extend("mongo", |_app, _definition| async { Ok(MongoCache) });
+            app.mail().extend("impa_resend", async |_app, _mailer| Ok(ResendOutbox));
+            if std::env::args().nth(1).as_deref() == Some("serve")
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                handle.spawn(crate::services::notifications::run_worker_loop());
+            }
         })
         .with_routing(|routing, _| {
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)
+                .routes(routes::webhooks::routes)
                 .channels(routes::channels::routes)
                 .health("/up");
         })

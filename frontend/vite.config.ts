@@ -22,7 +22,7 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/admin\//, /^\/account\//, /^\/guide\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/admin\//, /^\/tourist\//, /^\/guide\//, /^\/account\//, /^\/login$/, /^\/register$/, /^\/verify-email$/, /^\/forgot-password$/, /^\/reset-password\//],
         globPatterns: ['**/*.{js,css,html,svg}'],
         runtimeCaching: [],
       },

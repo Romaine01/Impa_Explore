@@ -1,10 +1,10 @@
 # Phase 0: Laravel Rust and MongoDB feasibility
 
-Status: **driver spike passed; framework integration and production readiness unverified** (4 December 2026).
+Status: **driver spike and MongoDB-backed auth/session/cache HTTP path passed; booking and production readiness unverified** (4 December 2026).
 
-The official [Laravel Rust installation guide](https://laravel.com/rust/docs/installation) requires Rust 1.99 or later and its new Laravel CLI. Rust 1.100.1 and Laravel CLI 0.5.0 were installed on this machine. The CLI generated `backend/` using `laravel new backend --rust`. The old Laravel Installer 5.24.7 remains first on `PATH`, so use `/Users/yanreyestrada/.laravel/bin/laravel` for this backend.
+The official [Laravel Rust installation guide](https://laravel.com/rust/docs/installation) requires Rust 1.99 or later and its new Laravel CLI. Rust 1.100.1 and Laravel CLI 0.5.0 were installed on the development machine. The CLI generated `backend/` using `laravel new backend --rust`. If an older Laravel Installer takes precedence on `PATH`, use `$HOME/.laravel/bin/laravel` for this backend.
 
-The guide's default generated application uses PostgreSQL. The generated application still has SQL based authentication, sessions, cache, queue, migrations, and user model. The [official MongoDB Rust driver](https://www.mongodb.com/docs/drivers/rust/current/) is now pinned at 3.10.2 in `backend/Cargo.toml`; MongoDB support in Laravel Rust's native ORM has not been established. Do not run SQL migrations or use a PostgreSQL fallback as proof of this project's backend.
+The guide's default generated application uses PostgreSQL. The app now registers MongoDB-backed account, session, and cache providers; notifications use the synchronous queue connection. Generated SQL configuration and migrations remain in the scaffold, but marketplace routes do not rely on them. The [official MongoDB Rust driver](https://www.mongodb.com/docs/drivers/rust/current/) is pinned at 3.10.2 in `backend/Cargo.toml`; MongoDB support in Laravel Rust's native ORM has not been established. Do not run SQL migrations or use a PostgreSQL fallback as proof of this project's backend.
 
 ## Verified result
 
@@ -12,13 +12,15 @@ The guide's default generated application uses PostgreSQL. The generated applica
 
 The generated server started with `cargo run --bin backend`, and `GET http://127.0.0.1:8000/up` returned `200 OK`. This health route does not exercise the generated SQL based account or queue paths.
 
-`GET /api/v1/destinations` now uses a pooled MongoDB Rust driver client to list only published, open destination summaries. Against the local replica set it returned `200 OK` with `{"data":[]}` because no verified destinations have been entered. The frontend consumes this endpoint and shows an empty state. This verifies an HTTP-to-MongoDB path inside the generated Laravel Rust app, while leaving its SQL based subsystems unresolved.
+`GET /api/v1/destinations` uses a pooled MongoDB Rust driver client to list only published, open destination summaries. Against the local replica set it returned `200 OK` with `{"data":[]}` because no verified destinations have been entered. Other public catalog endpoints use the same driver.
+
+An isolated `impaexplore_auth_test` database was used with the running Laravel Rust server. A synthetic Tourist account registered and logged in through MongoDB; the session persisted across requests and was invalidated by logout. Guest access to `/api/v1/auth/me` returned 401 with a JSON Accept header. A Tourist session was denied Admin login and workspace access with 403. After the verification gate was added, an unverified login redirected to `/verify-email` and the Tourist workspace endpoint returned 403. Password-reset request and verification-resend endpoints responded successfully with the local log mailer, but following their emailed links, Resend delivery, and expired-token behavior have not yet been verified.
 
 ## Required spike before booking implementation
 
-1. Replace or explicitly reimplement generated SQL based authentication, session, cache, and queue storage with MongoDB compatible facilities; document the tested approach.
-2. Expand the focused catalog repository and test connection failure/recovery and expired-hold reconciliation.
-3. Convert the spike into isolated integration tests, including transaction rollback and retry/idempotency behavior.
+1. Convert the auth and booking flows into repeatable isolated integration tests, including signed verification/reset links, expired tokens, transaction rollback, retries, and idempotency.
+2. Implement and test booking hold expiration, capacity conflicts, and connection failure/recovery before accepting reservations.
+3. Verify Resend delivery with a configured account and domain; test operational queue behavior or replace the synchronous queue when background delivery is required.
 4. Pin the tested toolchain and confirm backup and restore strategy. Only then mark Phase 0 complete.
 
 No MongoDB URI, credentials, or invented test result should be committed.
