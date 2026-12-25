@@ -1,5 +1,5 @@
 export type FavoriteItem = {
-  kind: 'destinations' | 'experiences' | 'guides'
+  kind: 'destinations' | 'tours' | 'guides'
   slug: string
   title: string
   summary: string
@@ -13,15 +13,15 @@ export function readFavorites(): FavoriteItem[] {
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (item): item is FavoriteItem =>
-        item
-        && typeof item === 'object'
-        && ['destinations', 'experiences', 'guides'].includes(item.kind)
-        && typeof item.slug === 'string'
-        && typeof item.title === 'string'
-        && typeof item.summary === 'string',
-    )
+    return parsed
+      .map(item => {
+        if (!item || typeof item !== 'object') return null
+        const normalizedKind = item.kind === 'experiences' ? 'tours' : item.kind
+        if (!['destinations', 'tours', 'guides'].includes(normalizedKind)) return null
+        if (typeof item.slug !== 'string' || typeof item.title !== 'string' || typeof item.summary !== 'string') return null
+        return { kind: normalizedKind as FavoriteItem['kind'], slug: item.slug, title: item.title, summary: item.summary }
+      })
+      .filter((item): item is FavoriteItem => item !== null)
   } catch {
     return []
   }

@@ -1,5 +1,19 @@
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
+export type MarketplacePriceErrors = { min?: string; max?: string }
+
+export function validateMarketplacePriceRange(minimum: string, maximum: string): MarketplacePriceErrors {
+  const errors: MarketplacePriceErrors = {}
+  const validPrice = (value: string) => /^(?:0|[1-9]\d{0,6})$/.test(value) && Number(value) <= 10_000_000
+
+  if (minimum && !validPrice(minimum)) errors.min = 'Enter a whole number from 0 to ₱10,000,000.'
+  if (maximum && !validPrice(maximum)) errors.max = 'Enter a whole number from 0 to ₱10,000,000.'
+  if (!errors.min && !errors.max && minimum && maximum && Number(maximum) < Number(minimum)) {
+    errors.max = 'Maximum price must be greater than or equal to the minimum price.'
+  }
+  return errors
+}
+
 export function normalizePhilippineMobile(value: string): string | null {
   const compact = value.replace(/[ ()-]/g, '')
   const national = compact.startsWith('+63') ? compact.slice(3)
@@ -56,10 +70,36 @@ export function validateField(field: string, value: string, context: Record<stri
 
 export async function validateImage(file: File): Promise<string | undefined> {
   if (file.size > MAX_IMAGE_BYTES) return 'Each image must be 5 MB or smaller.'
+  if (file.type && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    return 'Upload a JPEG, PNG, or WebP image.'
+  }
   const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer())
   const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
   const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((byte, index) => bytes[index] === byte)
-  const gif = String.fromCharCode(...bytes.slice(0, 6)) === 'GIF87a' || String.fromCharCode(...bytes.slice(0, 6)) === 'GIF89a'
   const webp = String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP'
-  return jpeg || png || gif || webp ? undefined : 'Upload a JPEG, PNG, GIF, or WebP image.'
+  if (!jpeg && !png && !webp) return 'Upload a JPEG, PNG, or WebP image.'
+  if (typeof window !== 'undefined') {
+    try {
+      if (typeof createImageBitmap === 'function') {
+        const image = await createImageBitmap(file)
+        image.close()
+      } else {
+        const url = URL.createObjectURL(file)
+        const image = new Image()
+        try {
+          image.src = url
+          if (typeof image.decode === 'function') await image.decode()
+          else await new Promise<void>((resolve, reject) => {
+            image.onload = () => resolve()
+            image.onerror = () => reject(new Error('Invalid image'))
+          })
+        } finally {
+          URL.revokeObjectURL(url)
+        }
+      }
+    } catch {
+      return 'This file is not a readable image. Choose a valid JPEG, PNG, or WebP photo.'
+    }
+  }
+  return undefined
 }

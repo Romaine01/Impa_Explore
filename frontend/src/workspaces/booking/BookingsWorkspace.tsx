@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { authRequest } from '../../lib/auth'
-import ConfirmDialog from '../../components/ConfirmDialog'
-import { EmptyState } from '../../components/DesignPrimitives'
+import ConfirmDialog from '../../components/shared/ConfirmDialog'
+import { EmptyState } from '../../components/shared/DesignPrimitives'
 import BookingCard from './BookingCard'
 import BookingOperationsModal, { type OperationModalState } from './BookingOperationsModal'
 import { label, manilaToday, money, read, type Booking, type Departure } from './shared'
+import { TOURIST_PATHS } from '../../lib/navigation'
 
 type Pending = { kind: 'booking'; item: Booking; action: string } | { kind: 'departure'; item: Departure; action: string }
 const statuses = ['pending', 'accepted_awaiting_payment', 'confirmed', 'completed', 'declined', 'cancelled', 'expired']
@@ -100,9 +101,9 @@ export function BookingsWorkspace({ role }: { role: 'tourist' | 'guide' }) {
       {!loading && visible.length === 0 && (
         <EmptyState
           title={items.length ? 'No bookings match this filter' : 'No bookings yet'}
-          description={items.length ? 'Adjust your search or status filters to see matching tour records.' : role === 'tourist' ? 'Explore Impasug-ong experiences and request your first tour with a local guide.' : 'New booking requests from tourists will appear here.'}
-          actionLabel={role === 'tourist' ? 'Explore experiences' : undefined}
-          actionTo={role === 'tourist' ? '/experiences' : undefined}
+          description={items.length ? 'Adjust your search or status filters to see matching tour records.' : role === 'tourist' ? 'Explore Impasug-ong guided tours and request your first tour with a local guide.' : 'New booking requests from tourists will appear here.'}
+          actionLabel={role === 'tourist' ? 'Explore guided tours' : undefined}
+          actionTo={role === 'tourist' ? TOURIST_PATHS.tours : undefined}
         />
       )}
       <div className="grid gap-5">{visible.map(item => <BookingCard key={item.id} item={item} role={role} busy={busy === item.id} onQuickAction={askBooking} onOpenOperation={setOperationModal} />)}</div>

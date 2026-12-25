@@ -1,4 +1,4 @@
-use laravel::auth::Authenticated;
+use laravel::auth::{Authenticated, MustVerifyEmail};
 use laravel::http::Json;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -89,7 +89,7 @@ pub async fn mine(Authenticated(account): Authenticated<Account>) -> laravel::Re
 }
 
 pub async fn index(Authenticated(account): Authenticated<Account>) -> laravel::Result<Json<Value>> {
-    if account.role != Role::Admin {
+    if account.role != Role::Admin || !account.has_verified_email() {
         return Err(laravel::abort(403));
     }
     Ok(Json(json!({ "data": guide_applications::pending().await? })))
@@ -100,7 +100,10 @@ pub async fn decide(
     Params(id): Params<String>,
     Valid(form): Valid<DecisionInput>,
 ) -> laravel::Result<Json<Value>> {
-    if account.role != Role::Admin || !matches!(form.status.as_str(), "approved" | "rejected") {
+    if account.role != Role::Admin
+        || !account.has_verified_email()
+        || !matches!(form.status.as_str(), "approved" | "rejected")
+    {
         return Err(laravel::abort(403));
     }
     let Some(application) = guide_applications::decide(&id, &form.status).await? else {

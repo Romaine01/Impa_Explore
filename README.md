@@ -2,13 +2,17 @@
 
 ImpaExplore is an independent tourism discovery and guide-request Progressive Web App for Impasug-ong, Bukidnon. It connects visitors with curated destinations, approved local guides, published itineraries, and guide-run tours. It is not affiliated with the LGU, Municipal Tourism Office, or Department of Tourism.
 
+## Background
+
+ImpaExplore was created to give visitors one place to discover trips around Impasug-ong and connect with local guides. Tourists can explore published destinations and tour details before requesting a booking, while guides manage their own services, schedules, and requests. The platform supports the planning and booking process; guides and tourists arrange payments directly.
+
 > **Status:** The application is under active development and is not ready for public launch. The repository does not contain verified live guides, destinations, itineraries, prices, or tour inventory. Publishing real listings requires review and confirmation by the relevant local operators.
 
 ## What is implemented
 
 ### Public discovery
 
-- Browse, search, and filter published destinations, experiences, and guides.
+- Browse published destinations and tours, and search approved guides by name, specialties, destination, activity, tour type, transport, published price, verified client rating, and open departure date. The guide directory supports sorting and server-side pagination.
 - Open listing detail pages with related experiences, guide profiles, itineraries, transportation details, and visitor information where available.
 - View published guide itineraries, completed-booking reviews, and destination advisories or temporary closures.
 - Submit content reports and begin tour requests from published offers.
@@ -21,7 +25,7 @@ ImpaExplore is an independent tourism discovery and guide-request Progressive We
 - Review itineraries, prices, transportation options, and versioned guide policies before submitting a request.
 - Track booking and payment states separately; cancel, respond to a reschedule proposal, request a participant transfer, report an external payment, and raise a booking dispute.
 - View notifications, submit reports, and review eligible completed tours.
-- Save destinations, experiences, and guides to a favorites list stored in the current browser's `localStorage` (not synced across devices).
+- Save approved guides to account-scoped MongoDB favorites. Destination and tour favorites remain in this browser's `localStorage` and do not sync across devices.
 
 ### Guide workspace
 
@@ -51,7 +55,7 @@ Administrators can review guide applications, manage guide profiles and destinat
 | Authentication | `/login`, `/register`, `/admin/login`, `/forgot-password`, `/reset-password/:token`, `/verify-email` |
 | Guide onboarding | `/apply-as-guide` |
 | Booking | `/book/:slug` |
-| Tourist workspace | `/tourist/dashboard`, `/tourist/bookings`, `/tourist/favorites`, `/tourist/reviews`, `/tourist/settings` |
+| Tourist workspace | `/tourist/dashboard`, `/tourist/guides`, `/tourist/bookings`, `/tourist/experiences`, `/tourist/experiences/create`, `/tourist/tours`, `/tourist/tours/:slug`, `/tourist/tours/:slug/book`, `/tourist/favorites`, `/tourist/reviews`, `/tourist/settings` |
 | Guide workspace | `/guide/dashboard`, `/guide/bookings`, `/guide/profile` |
 | Admin portal | `/admin/dashboard`, `/admin/applications`, `/admin/guides`, `/admin/destinations`, `/admin/experiences`, `/admin/reports`, `/admin/users`, `/admin/settings` |
 
@@ -65,6 +69,24 @@ Guide profile sections include public profile, destinations and services, itiner
 - **External services:** Resend for outbound email, Cloudflare Turnstile for anti-bot checks, and S3-compatible object storage for guide gallery images.
 
 The standalone PWA is in `frontend/`; the API and background commands are in `backend/`. During frontend development, Vite proxies `/api` to the backend at `http://127.0.0.1:8000`. A production deployment must provide an equivalent HTTPS routing setup and secret management; deployment infrastructure is not included here.
+
+The backend follows Laravel for Rust's Rust project layout rather than PHP Laravel's directory names:
+
+```text
+backend/
+├── src/                 # Rust application, routes, handlers, services, and config
+├── database/            # Migrations, schema, and seeders
+├── public/              # Static assets
+├── resources/
+│   ├── css/
+│   ├── js/              # Inertia/Vite page assets for the backend
+│   └── views/
+├── storage/
+└── tests/
+frontend/                # The standalone ImpaExplore PWA
+```
+
+`backend/resources/js/` is intentionally present for the backend's Inertia/Vite pages; it is not the source folder for the standalone PWA. Rust application code belongs in `backend/src/`, the Rust equivalent of PHP Laravel's `app/`.
 
 ## Run locally
 
@@ -122,7 +144,7 @@ For Resend delivery retries and queued notification processing, configure the se
 cargo run --bin backend -- notifications:work
 ```
 
-See [form-security setup](docs/form-security.md) and [notification setup](docs/notifications.md) for provider configuration. In a deployed environment, run required workers under a process manager and monitor their failures.
+See [form-security setup](docs/security/form-security.md) and [notification setup](docs/operations/notifications.md) for provider configuration. In a deployed environment, run required workers under a process manager and monitor their failures.
 
 ### Optional: promote an administrator
 
@@ -133,6 +155,16 @@ cargo run --bin backend -- accounts:make-admin user@example.com
 ```
 
 This command does not create an account or bypass email verification.
+
+### Seed the requested guide accounts
+
+From `backend/`, run the idempotent command with the three guide email addresses in this order: Yanrey Estrada, Sheila Mae Labadia, Fernan Ray.
+
+```sh
+cargo run --bin backend -- guides:seed-accounts yanrey@example.com sheila@example.com fernan@example.com
+```
+
+The command creates guide-role accounts and private draft profiles. It writes newly generated one-time passwords to an owner-readable file under `backend/storage/app/`, which Git ignores. Deliver those passwords privately, then delete the file. Guides must sign in and verify their email addresses. Their profiles remain unpublished until they provide real details and an administrator reviews them. Rerunning the command preserves existing accounts, passwords, and profiles.
 
 ## Checks and tests
 
@@ -152,9 +184,10 @@ cargo check --bin backend
 cargo test
 ```
 
-MongoDB-dependent integration tests marked ignored require a disposable replica set and `MONGODB_TEST_URI`. Run those tests serially and only against a test database, for example:
+The booking integration test runs during `cargo test` and requires `MONGODB_URI` to point to a disposable MongoDB replica set. Additional tests marked ignored require `MONGODB_TEST_URI`. Run the full suite serially and only against a test database, for example:
 
 ```sh
+MONGODB_URI='mongodb://127.0.0.1:27027/?replicaSet=impaexplore-rs' \
 MONGODB_TEST_URI='mongodb://127.0.0.1:27027/?replicaSet=impaexplore-rs' \
   cargo test -- --include-ignored --test-threads=1
 ```
@@ -163,34 +196,86 @@ MONGODB_TEST_URI='mongodb://127.0.0.1:27027/?replicaSet=impaexplore-rs' \
 
 ```text
 backend/
-  src/config/             Runtime configuration
-  src/console/            Admin, booking, and notification commands/workers
-  src/http/handlers/      HTTP request handlers
-  src/routes/             Web, API, and webhook route registration
-  src/services/           MongoDB, auth, catalog, booking, safety, and notification logic
+  src/
+    config/               Runtime configuration
+    console/              Admin, booking, and notification commands/workers
+    http/                 Handlers and middleware
+    models/               Laravel Rust models
+    routes/               Web, API, and webhook registration
+    services/              MongoDB, auth, catalog, booking, safety, and notification logic
   database/               Framework migrations and schema scaffold
+  resources/              Inertia/Vite assets for the backend's framework pages
   tests/                  Backend integration and security tests
 
 frontend/
-  src/pages/              Public, authentication, and booking pages
-  src/routes/             Client-side route definitions
-  src/components/         Shared and public-facing components
-  src/workspaces/         Tourist, guide, and admin workspaces
-  src/lib/                 Auth, validation, booking, and navigation helpers
+  src/
+    components/
+      auth/                Authentication components
+      booking/             Public booking components
+      public/              Public marketplace components
+      shared/              Reusable UI primitives
+    layouts/               Dedicated Admin shell plus Tourist/Guide workspace layouts
+    pages/
+      admin/               Admin-specific unauthorized and not-found pages
+      auth/                Authentication and verification pages
+      booking/             Booking request flow
+      guide/               Guide application flow
+      public/              Public catalog and marketplace pages
+    routes/                Client-side route definitions
+    workspaces/
+      admin/               Admin Portal pages and modules
+      booking/             Shared booking workspace modules
+      guide/               Guide workspace pages and modules
+      tourist/             Tourist workspace pages and modules
+      shared/              Shared workspace components
+    lib/                   Auth, validation, booking, and navigation helpers
 
-docs/                      Feasibility, operations, security, booking, and UI notes
+docs/
+  architecture/           Architecture and feasibility
+  booking/                 Booking model and concurrency rules
+  operations/              Worker, notification, and operations guides
+  security/                Form and bot-protection guidance
+  ui-audits/               UI audit reports
+  development/             Project task log
 ```
+
+Public pages use `site-container`, while Tourist, Guide, and Admin content uses `workspace-container`; both share responsive gutters and a 112rem (1792px) maximum width from `frontend/src/styles.css`. Listing and gallery cards use a shared content-aware grid that adjusts to the available width. Text-heavy About content uses the narrower `reading-container`, and workspace sidebars become persistent at 1024px to preserve tablet content width.
 
 ## Project documentation
 
 - [Project development plan](ImpaExplore_Project_Development_Plan.md) — proposed scope and release gates; it is not a claim that every planned feature is complete.
-- [MongoDB and Laravel Rust feasibility](docs/phase-0-feasibility.md)
-- [Booking model and concurrency rules](docs/phase-3-booking.md)
-- [Transportation and external payment operations](docs/phase-4-operations.md)
-- [Notifications, reviews, and safety operations](docs/phase-5-operations.md)
-- [Form security and Turnstile](docs/form-security.md)
-- [Resend notification setup](docs/notifications.md)
-- [UI audit and responsive verification](docs/phase-6-ui-audit.md)
+- The REST routes are defined in `backend/src/routes/api.rs`, `backend/src/routes/web.rs`, and `backend/src/routes/webhooks.rs`. There is no checked-in OpenAPI specification yet.
+- [MongoDB and Laravel Rust feasibility](docs/architecture/phase-0-feasibility.md)
+- [Booking model and concurrency rules](docs/booking/phase-3-booking.md)
+
+## Admin Portal route contract
+
+The Admin route inventory and navigation are centralized in `frontend/src/lib/adminRoutes.ts`; protected routes are nested under the dedicated `AdminLayout` in `frontend/src/routes/Routes.tsx`.
+
+| Page | Route |
+| --- | --- |
+| Admin sign in | `/admin/login` |
+| Forgot password | `/admin/forgot-password` |
+| Reset password | `/admin/reset-password` (email and reset token query parameters) |
+| Email verification | `/admin/verify-email` |
+| Dashboard | `/admin/dashboard` |
+| Guide Applications | `/admin/guide-applications` |
+| Manage Guides | `/admin/guides` |
+| Manage Destinations | `/admin/destinations` |
+| Manage Experiences | `/admin/experiences` |
+| Reports | `/admin/reports` |
+| System Management | `/admin/system` (redirects to Users) |
+| Users | `/admin/system/users` |
+| System Settings | `/admin/system/settings` |
+| Access denied / not found | `/admin/unauthorized` / `/admin/not-found` |
+
+Destination and experience creation/editing and application/report review currently use in-page forms or dialogs, so separate detail routes are not registered. Administrator management, role editing, and system logs are not implemented and are not linked. Booking Oversight is intentionally excluded. Admin API authorization remains enforced in the Laravel Rust handlers independently of frontend route guards.
+- [Transportation and external payment operations](docs/operations/phase-4-operations.md)
+- [Notifications, reviews, and safety operations](docs/operations/phase-5-operations.md)
+- [Form security and Turnstile](docs/security/form-security.md)
+- [Resend notification setup](docs/operations/notifications.md)
+- [UI audit and responsive verification](docs/ui-audits/phase-6-ui-audit.md)
+- [Development task log](docs/development/task-log.md)
 
 ## Release limitations
 

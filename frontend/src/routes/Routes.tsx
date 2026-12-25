@@ -1,30 +1,41 @@
 import { Suspense, lazy } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import App from '../pages/App'
+import HomePage from '../pages/public/HomePage'
 import type { Role } from '../lib/auth'
 import { workspaceNavigation } from '../lib/navigation'
-import { PublicFooter, PublicHeader } from '../components/PublicChrome'
-import { EmptyState } from '../components/DesignPrimitives'
+import { PublicFooter, PublicHeader } from '../components/public/PublicChrome'
+import { EmptyState } from '../components/shared/DesignPrimitives'
+import { ADMIN_PATHS, adminPages } from '../lib/adminRoutes'
+import ExperiencesRedirect from '../pages/auth/ExperiencesRedirect'
 
-const AuthPage = lazy(() => import('../pages/AuthPages'))
-const VerifyEmailPage = lazy(() => import('../pages/VerifyEmailPage'))
-const GuideApplicationPage = lazy(() => import('../pages/GuideApplicationPage'))
-const BookingPage = lazy(() => import('../pages/BookingPage'))
-const PublicCatalogPage = lazy(() => import('../pages/PublicCatalogPage'))
-const MarketplaceDirectory = lazy(() => import('../components/MarketplaceDirectory'))
-const MarketplacePage = lazy(() => import('../pages/MarketplacePage'))
-const AboutPage = lazy(() => import('../pages/MarketplacePage').then(module => ({ default: module.AboutPage })))
-const GuideItineraries = lazy(() => import('../workspaces/GuideItineraries'))
-const VerifiedReviews = lazy(() => import('../components/VerifiedReviews'))
-const DestinationAdvisories = lazy(() => import('../components/DestinationAdvisories'))
-const RelatedMarketplace = lazy(() => import('../components/RelatedMarketplace'))
-const Workspace = lazy(() => import('../workspaces/Workspaces').then(module => ({ default: module.Workspace })))
-const WorkspacePage = lazy(() => import('../workspaces/Workspaces').then(module => ({ default: module.WorkspacePage })))
+const AuthPage = lazy(() => import('../pages/auth/AuthPages'))
+const AdminMfaPage = lazy(() => import('../pages/admin/AdminMfaPage'))
+const VerifyEmailPage = lazy(() => import('../pages/auth/VerifyEmailPage'))
+const AdminStatusPage = lazy(() => import('../pages/admin/AdminStatusPage'))
+const GuideApplicationPage = lazy(() => import('../pages/guide/GuideApplicationPage'))
+const BookingPage = lazy(() => import('../pages/booking/BookingPage'))
+const PublicCatalogPage = lazy(() => import('../pages/public/PublicCatalogPage'))
+const MarketplaceDirectory = lazy(() => import('../components/public/MarketplaceDirectory'))
+const GuideMarketplace = lazy(() => import('../components/public/GuideMarketplace'))
+const MarketplacePage = lazy(() => import('../pages/public/MarketplacePage'))
+const AboutPage = lazy(() => import('../pages/public/MarketplacePage').then(module => ({ default: module.AboutPage })))
+const GuideItineraries = lazy(() => import('../components/public/GuideItineraries'))
+const VerifiedReviews = lazy(() => import('../components/public/VerifiedReviews'))
+const DestinationAdvisories = lazy(() => import('../components/public/DestinationAdvisories'))
+const RelatedMarketplace = lazy(() => import('../components/public/RelatedMarketplace'))
+const WorkspaceLayout = lazy(() => import('../layouts/WorkspaceLayout').then(module => ({ default: module.WorkspaceLayout })))
+const AdminLayout = lazy(() => import('../layouts/AdminLayout'))
+const WorkspacePage = lazy(() => import('../workspaces/WorkspacePage'))
+const AdminWorkspacePage = lazy(() => import('../workspaces/admin/AdminWorkspacePage'))
+const TouristExperienceCreatePage = lazy(() => import('../workspaces/tourist/TouristExperiencesWorkspace').then(module => ({ default: module.TouristExperienceCreatePage })))
+const TouristExperienceDetailPage = lazy(() => import('../workspaces/tourist/TouristExperiencesWorkspace').then(module => ({ default: module.TouristExperienceDetailPage })))
+const TouristGuidedToursPage = lazy(() => import('../workspaces/tourist/TouristGuidedToursWorkspace').then(module => ({ default: module.TouristGuidedToursPage })))
+const TouristGuidedTourDetailPage = lazy(() => import('../workspaces/tourist/TouristGuidedToursWorkspace').then(module => ({ default: module.TouristGuidedTourDetailPage })))
 
 function RouteLoading() {
   return (
-    <div role="status" aria-label="Loading page" className="min-h-screen bg-paper px-4 py-12 sm:px-6">
-      <div className="mx-auto max-w-5xl space-y-4">
+    <div role="status" aria-label="Loading page" className="min-h-screen bg-paper py-12 sm:py-16">
+      <div className="site-container space-y-4">
         <div className="skeleton-block h-10 w-56" />
         <div className="skeleton-block h-48 w-full" />
       </div>
@@ -51,12 +62,14 @@ export default function AppRoutes() {
     <BrowserRouter>
       <Suspense fallback={<RouteLoading />}>
         <Routes>
-          <Route path="/" element={<App />} />
+          <Route path="/" element={<HomePage />} />
           <Route path="/about" element={<><AboutPage /><PublicFooter /></>} />
-          {(['destinations', 'experiences', 'guides'] as const).map(kind => (
-            <Route key={kind} path={`/${kind}`} element={<><MarketplaceDirectory kind={kind} /><PublicFooter /></>} />
+          <Route path="/experiences" element={<ExperiencesRedirect />} />
+          <Route path="/experiences/*" element={<ExperiencesRedirect />} />
+          {(['destinations', 'tours', 'guides'] as const).map(kind => (
+            <Route key={kind} path={`/${kind}`} element={<>{kind === 'guides' ? <GuideMarketplace /> : <MarketplaceDirectory kind={kind} />}<PublicFooter /></>} />
           ))}
-          {(['destinations', 'experiences', 'guides'] as const).map(kind => (
+          {(['destinations', 'tours', 'guides'] as const).map(kind => (
             <Route
               key={`${kind}-detail`}
               path={`/${kind}/:slug`}
@@ -78,7 +91,22 @@ export default function AppRoutes() {
           <Route path="/register" element={<AuthPage mode="register" />} />
           <Route path="/forgot-password" element={<AuthPage mode="forgot" />} />
           <Route path="/reset-password/:token" element={<AuthPage mode="reset" />} />
-          <Route path="/admin/login" element={<AuthPage mode="admin-login" />} />
+          <Route path={ADMIN_PATHS.login} element={<AuthPage mode="admin-login" />} />
+          <Route path={ADMIN_PATHS.mfaSetup} element={<AdminMfaPage mode="setup" />} />
+          <Route path={ADMIN_PATHS.mfaChallenge} element={<AdminMfaPage mode="challenge" />} />
+          <Route path={ADMIN_PATHS.forgotPassword} element={<AuthPage mode="admin-forgot" />} />
+          <Route path={ADMIN_PATHS.resetPassword} element={<AuthPage mode="admin-reset" />} />
+          <Route path={ADMIN_PATHS.verifyEmail} element={<VerifyEmailPage admin />} />
+          <Route path={ADMIN_PATHS.unauthorized} element={<AdminStatusPage status="unauthorized" />} />
+          <Route path={ADMIN_PATHS.notFound} element={<AdminStatusPage status="not-found" />} />
+          <Route path={ADMIN_PATHS.root} element={<AdminLayout />}>
+            <Route index element={<Navigate to="dashboard" replace />} />
+            <Route path="system" element={<Navigate to={ADMIN_PATHS.users} replace />} />
+            {adminPages.map(page => (
+              <Route key={page.id} path={page.path} element={<AdminWorkspacePage title={page.title} />} />
+            ))}
+            <Route path="*" element={<Navigate to={ADMIN_PATHS.notFound} replace />} />
+          </Route>
           <Route
             path="/unauthorized"
             element={
@@ -93,9 +121,29 @@ export default function AppRoutes() {
           <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="/apply-as-guide" element={<GuideApplicationPage />} />
           <Route path="/book/:slug" element={<BookingPage />} />
-          {(['tourist', 'guide', 'admin'] as Role[]).map(role => (
-            <Route key={role} path={`/${role}`} element={<Workspace role={role} />}>
+          {(['tourist', 'guide'] as const satisfies readonly Role[]).map(role => (
+            <Route key={role} path={`/${role}`} element={<WorkspaceLayout role={role} />}>
               <Route index element={<Navigate to="dashboard" replace />} />
+              {role === 'tourist' && (
+                <>
+                  <Route path="guides" element={<GuideMarketplace workspace />} />
+                  <Route
+                    path="guides/:slug"
+                    element={
+                      <>
+                        <MarketplacePage kind="guides" workspace />
+                        <GuideItineraries kind="guides" workspace />
+                        <VerifiedReviews />
+                      </>
+                    }
+                  />
+                  <Route path="experiences/create" element={<TouristExperienceCreatePage />} />
+                  <Route path="experiences/:id" element={<TouristExperienceDetailPage />} />
+                  <Route path="tours" element={<TouristGuidedToursPage />} />
+                  <Route path="tours/:slug" element={<TouristGuidedTourDetailPage />} />
+                  <Route path="tours/:slug/book" element={<BookingPage workspace />} />
+                </>
+              )}
               {workspaceNavigation[role].map(page => (
                 <Route key={page.path} path={page.path} element={<WorkspacePage role={role} title={page.label} />} />
               ))}

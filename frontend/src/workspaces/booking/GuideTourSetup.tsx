@@ -51,8 +51,8 @@ export function GuideTourSetup() {
       <p role={failed ? 'alert' : 'status'} aria-live="polite" className={`min-h-5 text-sm ${failed ? 'text-red-800' : 'text-forest'}`}>{message}</p>
       <div className="rounded-2xl bg-white p-6">
         <h2 className="text-2xl font-bold text-forest">Bookable tours</h2>
-        <p className="mt-2 text-sm text-slate-700">Connect a published itinerary to a guide supplied price and cancellation policy.</p>
-        {!itineraries.length && <p className="mt-4 text-sm text-slate-700">Publish an itinerary for a published experience to create an offer.</p>}
+        <p className="mt-2 text-sm text-slate-700">Connect a published itinerary to a guide-supplied price and cancellation policy.</p>
+        {!itineraries.length && <p className="mt-4 text-sm text-slate-700">Publish an itinerary for a verified destination to create a bookable tour offer.</p>}
         <form onSubmit={saveOffer} className="mt-6 grid gap-4 sm:grid-cols-2">
           <Field title="Published itinerary"><select required value={offer.itinerarySlug} onChange={e => setOffer({ ...offer, itinerarySlug: e.target.value })} className="field-input"><option value="">Choose itinerary</option>{itineraries.map(item => <option key={item.slug} value={item.slug}>{item.title} · {item.experience_slug}</option>)}</select></Field>
           <Field title="Exclusive package price (PHP)"><input required type="number" min="0" step="0.01" value={offer.price} onChange={e => setOffer({ ...offer, price: e.target.value })} className="field-input" /></Field>

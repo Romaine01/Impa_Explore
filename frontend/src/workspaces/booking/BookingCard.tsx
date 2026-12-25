@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { ArrowUpRightIcon } from '../../components/DesignPrimitives'
+import { ArrowUpRightIcon } from '../../components/shared/DesignPrimitives'
 import type { OperationModalState } from './BookingOperationsModal'
 import { label, manilaDateTime, manilaToday, money, safeMessengerUrl, type Booking } from './shared'
 

@@ -2,8 +2,9 @@ use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    accounts, booking_operations, bookings, guide_applications, guide_gallery, itinerary_management,
-    marketplace_management, notifications, reports, reviews, safety, welcome, workspaces,
+    accounts, admin_dashboard, booking_operations, bookings, guide_applications, guide_destinations, guide_favorites,
+    guide_gallery, itinerary_management, marketplace_management, notifications, profile_photos, reports, reviews,
+    safety, tourist_experiences, welcome, workspaces,
 };
 use laravel::http::middleware::Throttle;
 
@@ -20,10 +21,29 @@ pub fn routes(route: &mut Router) {
     route
         .post("/api/v1/auth/admin-login", accounts::admin_login)
         .middleware(Throttle::per_minute(5).bucket("admin-login"));
+    route.get("/api/v1/auth/admin-mfa/status", accounts::admin_mfa_status);
+    route.post("/api/v1/auth/admin-mfa/setup", accounts::admin_mfa_setup);
+    route.post("/api/v1/auth/admin-mfa/cancel", accounts::admin_mfa_cancel);
+    route
+        .post("/api/v1/auth/admin-mfa/confirm", accounts::admin_mfa_confirm)
+        .middleware(Throttle::per_minute(10).bucket("admin-mfa"));
+    route
+        .post("/api/v1/auth/admin-mfa/verify", accounts::admin_mfa_verify)
+        .middleware(Throttle::per_minute(10).bucket("admin-mfa"));
+    route
+        .post("/api/v1/admin/mfa/recovery-regenerate", accounts::admin_mfa_regenerate)
+        .middleware(Throttle::per_minute(2).bucket("admin-mfa-recovery"));
     route.get("/api/v1/auth/me", accounts::me);
     route.post("/api/v1/auth/logout", accounts::logout);
     route.put("/api/v1/auth/profile", accounts::update_profile);
     route.put("/api/v1/auth/password", accounts::update_password);
+    route.get("/api/v1/profile-photo", profile_photos::show);
+    route
+        .post("/api/v1/profile-photo", profile_photos::upload)
+        .middleware(Throttle::per_minute(10).bucket("profile-photo-upload"));
+    route
+        .delete("/api/v1/profile-photo", profile_photos::destroy)
+        .middleware(Throttle::per_minute(5).bucket("profile-photo-delete"));
     route.get("/api/v1/auth/verify-email", accounts::verification_notice);
     route
         .post("/api/v1/auth/verify-email", accounts::resend_verification)
@@ -42,6 +62,13 @@ pub fn routes(route: &mut Router) {
     route.get("/api/v1/workspaces/guide", workspaces::guide);
     route.get("/api/v1/workspaces/admin", workspaces::admin);
     route.get("/api/v1/tourist/bookings", bookings::tourist_index);
+    route.get("/api/v1/tourist/guide-favorites", guide_favorites::index);
+    route
+        .post("/api/v1/tourist/guide-favorites/{slug}", guide_favorites::store)
+        .middleware(Throttle::per_minute(20).bucket("guide-favorites"));
+    route
+        .delete("/api/v1/tourist/guide-favorites/{slug}", guide_favorites::destroy)
+        .middleware(Throttle::per_minute(20).bucket("guide-favorites"));
     route
         .post("/api/v1/tourist/bookings", bookings::create)
         .middleware(Throttle::per_minute(5).bucket("booking-create"));
@@ -84,6 +111,31 @@ pub fn routes(route: &mut Router) {
         .post("/api/v1/reports/content", reports::content_store)
         .middleware(Throttle::per_minute(5).bucket("content-reports"));
     route.get("/api/v1/tourist/reviews", reviews::tourist_index);
+    route.get("/api/v1/tourist/experiences", tourist_experiences::index);
+    route
+        .post("/api/v1/tourist/experiences", tourist_experiences::store)
+        .middleware(Throttle::per_minute(10).bucket("tourist-exp-store"));
+    route.get("/api/v1/tourist/experiences/{id}", tourist_experiences::show);
+    route
+        .put("/api/v1/tourist/experiences/{id}", tourist_experiences::update)
+        .middleware(Throttle::per_minute(10).bucket("tourist-exp-update"));
+    route.delete("/api/v1/tourist/experiences/{id}", tourist_experiences::destroy);
+    route
+        .post(
+            "/api/v1/tourist/experiences/{id}/photos",
+            tourist_experiences::upload_photo,
+        )
+        .middleware(Throttle::per_minute(15).bucket("tourist-exp-photos"));
+    route
+        .put(
+            "/api/v1/tourist/experiences/{id}/photos/{photo_id}",
+            tourist_experiences::replace_photo,
+        )
+        .middleware(Throttle::per_minute(15).bucket("tourist-exp-photos"));
+    route.delete(
+        "/api/v1/tourist/experiences/{id}/photos/{photo_id}",
+        tourist_experiences::destroy_photo,
+    );
     route
         .post("/api/v1/tourist/reviews", reviews::store)
         .middleware(Throttle::per_minute(6).bucket("reviews-store"));
@@ -148,6 +200,7 @@ pub fn routes(route: &mut Router) {
     route.post("/api/v1/notifications/{id}/read", notifications::read);
     route.post("/api/v1/notifications/{id}/unread", notifications::unread);
     route.get("/api/v1/admin/marketplace/{kind}", marketplace_management::index);
+    route.get("/api/v1/admin/dashboard-summary", admin_dashboard::summary);
     route.post("/api/v1/admin/marketplace/{kind}", marketplace_management::store);
     route.put(
         "/api/v1/admin/marketplace/{kind}/{slug}",
@@ -169,14 +222,47 @@ pub fn routes(route: &mut Router) {
         "/api/v1/admin/marketplace/{kind}/{slug}/cover",
         marketplace_management::cover,
     );
+    route
+        .delete(
+            "/api/v1/admin/marketplace/{kind}/{slug}/cover",
+            marketplace_management::remove_cover,
+        )
+        .middleware(Throttle::per_minute(5).bucket("admin-cover-delete"));
     route.get("/api/v1/guide/profile", marketplace_management::my_profile);
     route.put("/api/v1/guide/profile", marketplace_management::save_profile);
+    route.get("/api/v1/guide/destinations", guide_destinations::index);
+    route
+        .post("/api/v1/guide/destinations", guide_destinations::store)
+        .middleware(Throttle::per_minute(10).bucket("guide-dest-store"));
+    route
+        .put("/api/v1/guide/destinations/{slug}", guide_destinations::update)
+        .middleware(Throttle::per_minute(10).bucket("guide-dest-update"));
+    route.delete("/api/v1/guide/destinations/{slug}", guide_destinations::destroy);
+    route
+        .post(
+            "/api/v1/guide/destinations/{slug}/photos",
+            guide_destinations::upload_photo,
+        )
+        .middleware(Throttle::per_minute(15).bucket("guide-dest-photos"));
+    route
+        .delete(
+            "/api/v1/guide/destinations/{slug}/photos",
+            guide_destinations::remove_photo,
+        )
+        .middleware(Throttle::per_minute(5).bucket("guide-dest-photo-delete"));
     route.get("/api/v1/guide/itineraries", itinerary_management::index);
     route.post("/api/v1/guide/itineraries", itinerary_management::store);
     route.put("/api/v1/guide/itineraries/{slug}", itinerary_management::update);
     route.get("/api/v1/guide/gallery", guide_gallery::index);
-    route.post("/api/v1/guide/gallery", guide_gallery::store);
-    route.delete("/api/v1/guide/gallery/{id}", guide_gallery::destroy);
+    route
+        .post("/api/v1/guide/gallery", guide_gallery::store)
+        .middleware(Throttle::per_minute(15).bucket("guide-gallery"));
+    route
+        .put("/api/v1/guide/gallery/{id}", guide_gallery::replace)
+        .middleware(Throttle::per_minute(15).bucket("guide-gallery"));
+    route
+        .delete("/api/v1/guide/gallery/{id}", guide_gallery::destroy)
+        .middleware(Throttle::per_minute(5).bucket("guide-gallery-delete"));
     route.post(
         "/api/v1/guide/gallery/{id}/profile-picture",
         guide_gallery::profile_picture,

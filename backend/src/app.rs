@@ -41,6 +41,12 @@ pub fn configure() -> ApplicationBuilder {
                 && let Ok(handle) = tokio::runtime::Handle::try_current()
             {
                 handle.spawn(crate::services::notifications::run_worker_loop());
+                handle.spawn(async {
+                    if let Ok(db) = crate::services::mongo::database().await {
+                        let _ = crate::services::destination_research::seed_impasugong_destinations(&db).await;
+                        let _ = crate::services::public_catalog::ensure_tours_migrated(&db).await;
+                    }
+                });
             }
         })
         .with_routing(|routing, _| {
@@ -54,7 +60,8 @@ pub fn configure() -> ApplicationBuilder {
         .with_middleware(|middleware, _| {
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
-                    .append(example_middleware);
+                    .append(example_middleware)
+                    .append(crate::http::middleware::admin_mfa_gate);
             });
         })
 }

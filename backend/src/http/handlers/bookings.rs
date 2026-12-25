@@ -54,8 +54,8 @@ pub struct BookingInput {
     departure_id: Option<String>,
     participants: i32,
     transportation: String,
-    pickup_location: String,
-    special_requests: String,
+    pickup_location: Option<String>,
+    special_requests: Option<String>,
     terms_accepted: bool,
     idempotency_key: String,
 }
@@ -63,7 +63,7 @@ pub struct BookingInput {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct DecisionInput {
-    reason: String,
+    reason: Option<String>,
 }
 
 #[laravel::input]
@@ -168,8 +168,8 @@ pub async fn create(
                 departure_id: form.departure_id,
                 participants: form.participants,
                 transportation: form.transportation,
-                pickup_location: form.pickup_location,
-                special_requests: form.special_requests,
+                pickup_location: form.pickup_location.unwrap_or_default(),
+                special_requests: form.special_requests.unwrap_or_default(),
                 terms_accepted: form.terms_accepted,
                 idempotency_key: form.idempotency_key,
             },
@@ -198,8 +198,9 @@ pub async fn tourist_cancel(
     Valid(form): Valid<DecisionInput>,
 ) -> laravel::Result<Json<Value>> {
     require(&account, Role::Tourist)?;
+    let reason = form.reason.unwrap_or_default();
     Ok(Json(
-        bookings::change_booking(&id, &account.id, "tourist", BookingAction::Cancel, &form.reason).await?,
+        bookings::change_booking(&id, &account.id, "tourist", BookingAction::Cancel, &reason).await?,
     ))
 }
 
@@ -219,8 +220,9 @@ pub async fn guide_decide(
         "cancel" => BookingAction::Cancel,
         _ => invalid!(action => "Choose a valid booking action."),
     };
+    let reason = form.reason.unwrap_or_default();
     Ok(Json(
-        bookings::change_booking(&id, &account.id, "guide", action, &form.reason).await?,
+        bookings::change_booking(&id, &account.id, "guide", action, &reason).await?,
     ))
 }
 

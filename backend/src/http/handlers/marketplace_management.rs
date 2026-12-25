@@ -1,14 +1,15 @@
 use laravel::auth::{Authenticated, MustVerifyEmail};
 use laravel::http::UploadedFile;
 use laravel::prelude::*;
-use laravel::storage;
 use laravel::validation::invalid;
 use mongodb::bson::{Document, doc};
 use serde_json::{Value, json};
 
 use crate::services::{
     accounts::{Account, Role},
-    form_rules, mongo,
+    form_rules,
+    guide_destinations::{normalize_location, normalize_place_name},
+    media, mongo,
 };
 
 #[laravel::input]
@@ -113,7 +114,7 @@ fn admin(account: &Account) -> laravel::Result<()> {
 fn collection(kind: &str) -> laravel::Result<&'static str> {
     match kind {
         "destinations" => Ok("destinations"),
-        "experiences" => Ok("experiences"),
+        "experiences" | "tourist-experiences" | "tourist_experiences" => Err(laravel::abort(403)),
         _ => Err(laravel::abort(404)),
     }
 }
@@ -128,15 +129,28 @@ fn slug(title: &str) -> String {
 }
 
 fn listing_fields(form: ListingInput) -> Document {
+    let norm_name = normalize_place_name(&form.title);
+    let loc = form.location.unwrap_or_default();
+    let norm_loc = normalize_location(&loc);
     doc! {
-        "title": form.title.trim(), "summary": form.summary.trim(), "description": form.description.trim(),
-        "location": form.location.unwrap_or_default(), "category": form.category.unwrap_or_default(),
+        "title": form.title.trim(),
+        "normalized_name": norm_name,
+        "normalized_location": norm_loc,
+        "summary": form.summary.trim(),
+        "description": form.description.trim(),
+        "location": loc,
+        "category": form.category.unwrap_or_default(),
         "destination_slug": form.destination_slug.unwrap_or_default(),
-        "activities": form.activities.unwrap_or_default(), "accessibility": form.accessibility.unwrap_or_default(),
-        "transportation": form.transportation.unwrap_or_default(), "safety_reminders": form.safety_reminders.unwrap_or_default(),
-        "entrance_information": form.entrance_information.unwrap_or_default(), "difficulty": form.difficulty.unwrap_or_default(),
-        "estimated_duration": form.estimated_duration.unwrap_or_default(), "tour_type": form.tour_type.unwrap_or_default(),
-        "published": false, "updated_at": laravel::now().to_string()
+        "activities": form.activities.unwrap_or_default(),
+        "accessibility": form.accessibility.unwrap_or_default(),
+        "transportation": form.transportation.unwrap_or_default(),
+        "safety_reminders": form.safety_reminders.unwrap_or_default(),
+        "entrance_information": form.entrance_information.unwrap_or_default(),
+        "difficulty": form.difficulty.unwrap_or_default(),
+        "estimated_duration": form.estimated_duration.unwrap_or_default(),
+        "tour_type": form.tour_type.unwrap_or_default(),
+        "published": false,
+        "updated_at": laravel::now().to_string()
     }
 }
 
@@ -254,7 +268,13 @@ pub async fn publish(
         .collection::<Document>(collection(&kind)?)
         .update_one(
             doc! { "slug": &slug, "archived": { "$ne": true } },
-            doc! { "$set": { "published": form.published, "updated_at": laravel::now().to_string() } },
+            doc! {
+                "$set": {
+                    "published": form.published,
+                    "verification_status": if form.published { "verified" } else { "pending_review" },
+                    "updated_at": laravel::now().to_string()
+                }
+            },
         )
         .await
         .map_err(db_error)?;
@@ -326,27 +346,108 @@ pub async fn cover(
     admin(&account)?;
     let db = mongo::database().await?;
     let records = db.collection::<Document>(collection(&kind)?);
-    if records
+    let Some(existing) = records
         .find_one(doc! { "slug": &slug, "archived": { "$ne": true } })
         .await
         .map_err(db_error)?
-        .is_none()
-    {
+    else {
         return Err(laravel::abort(404));
+    };
+    let old_key = existing.get_str("cover_key").ok().map(str::to_owned);
+    let (path, url) = media::store_photo(form.photo, &format!("marketplace-{kind}"), &account.id, &slug).await?;
+    let mut filter = doc! { "slug": &slug, "archived": { "$ne": true } };
+    if let Some(old_key) = old_key.as_deref() {
+        filter.insert("cover_key", old_key);
+    } else {
+        filter.insert("cover_key", doc! { "$exists": false });
     }
-    let path = form
-        .photo
-        .store(format!("marketplace/{kind}/{slug}"))
-        .disk("s3")
-        .await?;
-    let url = storage::disk("s3")?.url(&path).await?;
-    let result = records.update_one(doc! { "slug": &slug, "archived": { "$ne": true } }, doc! { "$set": { "cover_image": &url, "cover_key": &path, "cover_alt": form.alt.trim(), "published": false, "updated_at": laravel::now().to_string() } }).await.map_err(db_error)?;
+    let result = records
+        .update_one(
+            filter,
+            doc! { "$set": { "cover_image": &url, "cover_key": &path, "cover_alt": form.alt.trim(), "published": false, "updated_at": laravel::now().to_string() } },
+        )
+        .await;
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            cleanup_photo(&path).await;
+            return Err(db_error(error));
+        }
+    };
     if result.matched_count == 0 {
-        let _ = storage::disk("s3")?.delete(&path).await;
+        cleanup_photo(&path).await;
         return Err(laravel::abort(404));
     }
+    let cleanup_pending = if let Some(old_key) = old_key {
+        media::delete_unreferenced_photo(&old_key).await
+    } else {
+        false
+    };
     audit(&account.id, "update_cover", &format!("{kind}/{slug}")).await?;
-    Ok(Json(json!({ "cover_image": url })))
+    Ok(Json(json!({ "cover_image": url, "cleanup_pending": cleanup_pending })))
+}
+
+pub async fn remove_cover(
+    Authenticated(account): Authenticated<Account>,
+    Params((kind, slug)): Params<(String, String)>,
+) -> laravel::Result<Json<Value>> {
+    admin(&account)?;
+    let db = mongo::database().await?;
+    let records = db.collection::<Document>(collection(&kind)?);
+    let Some(existing) = records
+        .find_one(doc! { "slug": &slug, "archived": { "$ne": true } })
+        .await
+        .map_err(db_error)?
+    else {
+        return Err(laravel::abort(404));
+    };
+    let key = existing.get_str("cover_key").ok().map(str::to_owned);
+    let mut filter = doc! { "slug": &slug, "archived": { "$ne": true } };
+    if let Some(key) = key.as_deref() {
+        filter.insert("cover_key", key);
+    }
+    let result = records
+        .update_one(
+            filter,
+            doc! { "$unset": { "cover_image": "", "cover_key": "", "cover_alt": "" }, "$set": { "updated_at": laravel::now().to_string() } },
+        )
+        .await
+        .map_err(db_error)?;
+    if result.matched_count == 0 {
+        return Err(laravel::abort(404));
+    }
+    if let Some(key) = key {
+        if let Err(error) = media::delete_photo(&key).await {
+            let mut set = Document::new();
+            let mut unset = Document::new();
+            for field in ["cover_image", "cover_alt"] {
+                if let Ok(value) = existing.get_str(field) {
+                    set.insert(field, value);
+                } else {
+                    unset.insert(field, "");
+                }
+            }
+            set.insert("cover_key", &key);
+            let mut rollback = Document::new();
+            if !set.is_empty() {
+                rollback.insert("$set", set);
+            }
+            if !unset.is_empty() {
+                rollback.insert("$unset", unset);
+            }
+            records
+                .update_one(doc! { "slug": &slug, "archived": { "$ne": true } }, rollback)
+                .await
+                .map_err(db_error)?;
+            return Err(error);
+        }
+    }
+    audit(&account.id, "remove_cover", &format!("{kind}/{slug}")).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn cleanup_photo(key: &str) {
+    media::delete_unreferenced_photo(key).await;
 }
 
 pub async fn my_profile(Authenticated(account): Authenticated<Account>) -> laravel::Result<Json<Value>> {

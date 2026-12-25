@@ -13,6 +13,8 @@ name = "app"
 base64 = "0.23.1"
 chrono = "0.4"
 hmac = "0.13.0"
+getrandom = "0.3.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 laravel-rust = { version = "0.2", features = ["database-postgres", "redis", "sqs", "s3"] }
 mimalloc = "0.1"
 mongodb = "=3.10.2"

@@ -212,16 +212,24 @@ pub(crate) async fn published_experience(
     slug: &str,
     session: &mut ClientSession,
 ) -> laravel::Result<Document> {
-    let experience = db
-        .collection::<Document>("experiences")
-        .find_one(doc! { "slug": slug, "published": true, "archived": { "$ne": true }, "closed": { "$ne": true } })
+    let filter = doc! { "slug": slug, "published": true, "archived": { "$ne": true }, "closed": { "$ne": true } };
+    let tour = match db
+        .collection::<Document>("tours")
+        .find_one(filter.clone())
         .session(&mut *session)
         .await
         .map_err(database_error)?
-        .ok_or_else(|| laravel::abort(404))?;
-    let destination = experience
-        .get_str("destination_slug")
-        .map_err(|_| laravel::abort(404))?;
+    {
+        Some(found) => found,
+        None => db
+            .collection::<Document>("experiences")
+            .find_one(filter)
+            .session(&mut *session)
+            .await
+            .map_err(database_error)?
+            .ok_or_else(|| laravel::abort(404))?,
+    };
+    let destination = tour.get_str("destination_slug").map_err(|_| laravel::abort(404))?;
     db.collection::<Document>("destinations")
         .find_one(
             doc! { "slug": destination, "published": true, "archived": { "$ne": true }, "closed": { "$ne": true } },
@@ -230,7 +238,7 @@ pub(crate) async fn published_experience(
         .await
         .map_err(database_error)?
         .ok_or_else(|| laravel::abort(404))?;
-    Ok(experience)
+    Ok(tour)
 }
 pub(crate) async fn published_itinerary(
     db: &Database,

@@ -3,6 +3,30 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::services::mongo;
 
+pub async fn ensure_tours_migrated(db: &mongodb::Database) -> laravel::Result<()> {
+    let legacy = db.collection::<Document>("experiences");
+    let tours = db.collection::<Document>("tours");
+    let mut cursor = legacy
+        .find(doc! { "slug": { "$exists": true, "$ne": "" }, "tourist_id": { "$exists": false } })
+        .limit(200)
+        .await
+        .map_err(database_error)?;
+    while cursor.advance().await.map_err(database_error)? {
+        let mut item = cursor.deserialize_current().map_err(database_error)?;
+        item.remove("_id");
+        let slug = item.get_str("slug").unwrap_or("").to_owned();
+        if slug.is_empty() {
+            continue;
+        }
+        tours
+            .update_one(doc! { "slug": &slug }, doc! { "$setOnInsert": item })
+            .upsert(true)
+            .await
+            .map_err(database_error)?;
+    }
+    Ok(())
+}
+
 pub async fn browse(
     collection: &str,
     search: Option<&str>,
@@ -11,18 +35,25 @@ pub async fn browse(
     service: Option<&str>,
     page: u32,
 ) -> laravel::Result<(Vec<Document>, bool)> {
-    if !matches!(collection, "destinations" | "experiences" | "guide_profiles") {
-        return Err(laravel::abort(404));
+    let target = match collection {
+        "destinations" => "destinations",
+        "tours" => "tours",
+        "guide_profiles" => "guide_profiles",
+        _ => return Err(laravel::abort(404)),
+    };
+    let db = mongo::database().await?;
+    if target == "tours" {
+        ensure_tours_migrated(&db).await?;
     }
-    let mut filter = if collection == "guide_profiles" {
+    let mut filter = if target == "guide_profiles" {
         doc! { "published": true, "approved": true, "status": "active" }
     } else {
         doc! { "published": true, "archived": { "$ne": true }, "closed": { "$ne": true } }
     };
-    if collection == "experiences" {
+    if target == "tours" {
         filter.insert("destination_slug", doc! { "$in": published_destination_slugs().await? });
     }
-    if collection == "guide_profiles" {
+    if target == "guide_profiles" {
         for (field, value) in [
             ("destinations", destination),
             ("specialties", specialty),
@@ -47,9 +78,8 @@ pub async fn browse(
             ]),
         );
     }
-    let mut cursor = mongo::database()
-        .await?
-        .collection::<Document>(collection)
+    let mut cursor = db
+        .collection::<Document>(target)
         .find(filter)
         .sort(doc! { "slug": 1 })
         .skip(((page - 1) as u64) * 12)
@@ -127,6 +157,8 @@ fn public_fields(item: Document) -> Document {
         "instructions",
         "inclusions",
         "exclusions",
+        "last_verified_date",
+        "source_references",
     ] {
         if let Some(value) = item.get(field) {
             public.insert(field, value.clone());
@@ -135,15 +167,17 @@ fn public_fields(item: Document) -> Document {
     public
 }
 
-pub async fn experiences_for_destination(slug: &str) -> laravel::Result<Vec<Document>> {
+pub async fn tours_for_destination(slug: &str) -> laravel::Result<Vec<Document>> {
+    let db = mongo::database().await?;
+    ensure_tours_migrated(&db).await?;
     related(
-        "experiences",
+        "tours",
         doc! { "destination_slug": slug, "published": true, "archived": { "$ne": true }, "closed": { "$ne": true } },
     )
     .await
 }
 
-pub async fn guides_for_experience(slug: &str) -> laravel::Result<Vec<Document>> {
+pub async fn guides_for_tour(slug: &str) -> laravel::Result<Vec<Document>> {
     let mut cursor = mongo::database()
         .await?
         .collection::<Document>("itineraries")
@@ -158,12 +192,17 @@ pub async fn guides_for_experience(slug: &str) -> laravel::Result<Vec<Document>>
             ids.insert(id.to_owned());
         }
     }
-    related("guide_profiles", doc! { "user_id": { "$in": ids.into_iter().collect::<Vec<_>>() }, "published": true, "approved": true, "status": "active" }).await
+    related(
+        "guide_profiles",
+        doc! { "user_id": { "$in": ids.into_iter().collect::<Vec<_>>() }, "published": true, "approved": true, "status": "active" },
+    )
+    .await
 }
 
-pub async fn experiences_for_guide(guide_id: &str) -> laravel::Result<Vec<Document>> {
-    let mut cursor = mongo::database()
-        .await?
+pub async fn tours_for_guide(guide_id: &str) -> laravel::Result<Vec<Document>> {
+    let db = mongo::database().await?;
+    ensure_tours_migrated(&db).await?;
+    let mut cursor = db
         .collection::<Document>("itineraries")
         .find(doc! { "guide_id": guide_id, "published": true })
         .limit(100)
@@ -176,7 +215,11 @@ pub async fn experiences_for_guide(guide_id: &str) -> laravel::Result<Vec<Docume
             slugs.insert(slug.to_owned());
         }
     }
-    related("experiences", doc! { "slug": { "$in": slugs.into_iter().collect::<Vec<_>>() }, "destination_slug": { "$in": published_destination_slugs().await? }, "published": true, "archived": { "$ne": true }, "closed": { "$ne": true } }).await
+    related(
+        "tours",
+        doc! { "slug": { "$in": slugs.into_iter().collect::<Vec<_>>() }, "destination_slug": { "$in": published_destination_slugs().await? }, "published": true, "archived": { "$ne": true }, "closed": { "$ne": true } },
+    )
+    .await
 }
 
 async fn related(collection: &str, filter: Document) -> laravel::Result<Vec<Document>> {
@@ -196,7 +239,13 @@ async fn related(collection: &str, filter: Document) -> laravel::Result<Vec<Docu
 }
 
 pub async fn detail(collection: &str, slug: &str) -> laravel::Result<Option<Document>> {
-    if !matches!(collection, "destinations" | "experiences" | "guide_profiles")
+    let target = match collection {
+        "destinations" => "destinations",
+        "tours" | "experiences" => "tours",
+        "guide_profiles" => "guide_profiles",
+        _ => return Ok(None),
+    };
+    if slug.is_empty()
         || slug.len() > 120
         || !slug
             .chars()
@@ -204,25 +253,33 @@ pub async fn detail(collection: &str, slug: &str) -> laravel::Result<Option<Docu
     {
         return Ok(None);
     }
-    let filter = if collection == "guide_profiles" {
+    let db = mongo::database().await?;
+    if target == "tours" {
+        ensure_tours_migrated(&db).await?;
+    }
+    let filter = if target == "guide_profiles" {
         doc! { "slug": slug, "published": true, "status": "active", "approved": true }
     } else {
         doc! { "slug": slug, "published": true, "archived": { "$ne": true }, "closed": { "$ne": true } }
     };
-    let found = mongo::database()
-        .await?
-        .collection::<Document>(collection)
+    let found = db
+        .collection::<Document>(target)
         .find_one(filter)
         .await
         .map_err(database_error)?;
-    if collection == "experiences" {
-        if let Some(ref item) = found {
-            let destination = item.get_str("destination_slug").unwrap_or("");
-            if destination.is_empty() || mongo::database().await?.collection::<Document>("destinations")
+    if target == "tours"
+        && let Some(ref item) = found
+    {
+        let destination = item.get_str("destination_slug").unwrap_or("");
+        if destination.is_empty()
+            || db
+                .collection::<Document>("destinations")
                 .find_one(doc! { "slug": destination, "published": true, "archived": { "$ne": true }, "closed": { "$ne": true } })
-                .await.map_err(database_error)?.is_none() {
-                return Ok(None);
-            }
+                .await
+                .map_err(database_error)?
+                .is_none()
+        {
+            return Ok(None);
         }
     }
     Ok(found.map(public_fields))
@@ -246,7 +303,7 @@ async fn published_destination_slugs() -> laravel::Result<Vec<String>> {
 }
 
 #[derive(Deserialize, Serialize)]
-pub struct ExperienceSummary {
+pub struct TourSummary {
     pub slug: String,
     pub title: String,
     pub summary: String,
@@ -271,12 +328,16 @@ pub struct ItinerarySummary {
     pub slug: String,
     pub title: String,
     pub summary: String,
+    #[serde(default)]
+    pub experience_slug: String,
 }
 
-pub async fn experiences() -> laravel::Result<Vec<ExperienceSummary>> {
+pub async fn tours() -> laravel::Result<Vec<TourSummary>> {
+    let db = mongo::database().await?;
+    ensure_tours_migrated(&db).await?;
     list(
-        "experiences",
-        doc! { "published": true, "archived": { "$ne": true } },
+        "tours",
+        doc! { "published": true, "archived": { "$ne": true }, "closed": { "$ne": true }, "destination_slug": { "$in": published_destination_slugs().await? } },
         doc! { "title": 1 },
     )
     .await
@@ -301,9 +362,14 @@ pub async fn reviews() -> laravel::Result<Vec<ReviewSummary>> {
 }
 
 pub async fn verified_reviews_for(guide_id: &str) -> laravel::Result<Vec<Document>> {
-    let mut cursor = mongo::database().await?.collection::<Document>("reviews")
+    let mut cursor = mongo::database()
+        .await?
+        .collection::<Document>("reviews")
         .find(doc! { "guide_id": guide_id, "status": "published", "booking_status": "completed", "verified_booking": true })
-        .sort(doc! { "created_at": -1 }).limit(20).await.map_err(database_error)?;
+        .sort(doc! { "created_at": -1 })
+        .limit(20)
+        .await
+        .map_err(database_error)?;
     let mut reviews = Vec::new();
     while cursor.advance().await.map_err(database_error)? {
         let item = cursor.deserialize_current().map_err(database_error)?;
@@ -332,8 +398,9 @@ pub async fn verified_reviews_for(guide_id: &str) -> laravel::Result<Vec<Documen
 }
 
 pub async fn itineraries() -> laravel::Result<Vec<ItinerarySummary>> {
-    let mut guides = mongo::database()
-        .await?
+    let db = mongo::database().await?;
+    ensure_tours_migrated(&db).await?;
+    let mut guides = db
         .collection::<Document>("guide_profiles")
         .find(doc! { "published": true, "approved": true, "status": "active" })
         .await
@@ -345,13 +412,15 @@ pub async fn itineraries() -> laravel::Result<Vec<ItinerarySummary>> {
             ids.push(id.to_owned());
         }
     }
-    let mut experiences = mongo::database().await?.collection::<Document>("experiences")
+    let mut tours_cursor = db
+        .collection::<Document>("tours")
         .find(doc! { "published": true, "archived": { "$ne": true }, "closed": { "$ne": true }, "destination_slug": { "$in": published_destination_slugs().await? } })
-        .await.map_err(database_error)?;
+        .await
+        .map_err(database_error)?;
     let mut slugs = Vec::new();
-    while experiences.advance().await.map_err(database_error)? {
-        let experience = experiences.deserialize_current().map_err(database_error)?;
-        if let Ok(slug) = experience.get_str("slug") {
+    while tours_cursor.advance().await.map_err(database_error)? {
+        let tour = tours_cursor.deserialize_current().map_err(database_error)?;
+        if let Ok(slug) = tour.get_str("slug") {
             slugs.push(slug.to_owned());
         }
     }
@@ -396,8 +465,8 @@ pub async fn published_itineraries_for(field: &str, value: &str) -> laravel::Res
     let mut items = Vec::new();
     while cursor.advance().await.map_err(database_error)? {
         let item = cursor.deserialize_current().map_err(database_error)?;
-        let experience = item.get_str("experience_slug").unwrap_or("");
-        if detail("experiences", experience).await?.is_some() {
+        let tour_slug = item.get_str("experience_slug").unwrap_or("");
+        if detail("tours", tour_slug).await?.is_some() {
             items.push(public_fields(item));
         }
     }

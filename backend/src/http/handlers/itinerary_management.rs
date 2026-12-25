@@ -26,6 +26,8 @@ pub struct ItineraryInput {
     title: String,
     #[validate(required, max_length(120))]
     experience_slug: String,
+    #[validate(max_length(120))]
+    destination_slug: Option<String>,
     #[validate(required, max_length(20))]
     tour_type: String,
     #[validate(required, max_length(20))]
@@ -81,13 +83,62 @@ fn valid_time(value: &str) -> bool {
         && value[3..5].parse::<u8>().is_ok_and(|n| n < 60)
 }
 
-async fn validate_experience(form: &ItineraryInput) -> laravel::Result<()> {
+async fn ensure_tour_catalog_entry(account: &Account, form: &ItineraryInput) -> laravel::Result<()> {
+    let tour_slug = form.experience_slug.trim();
+    if let Some(dest_slug) = form
+        .destination_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if crate::services::public_catalog::detail("destinations", dest_slug)
+            .await?
+            .is_none()
+        {
+            invalid!(destination_slug => "Choose a published Impasug-ong destination.");
+        }
+        let summary = if form.instructions.trim().is_empty() {
+            format!("Guided tour itinerary by {} in Impasug-ong.", account.name)
+        } else {
+            form.instructions.trim().chars().take(160).collect::<String>()
+        };
+        let description = if form.instructions.trim().is_empty() {
+            format!("{} — meeting at {}.", form.title.trim(), form.meeting_point.trim())
+        } else {
+            form.instructions.trim().to_owned()
+        };
+        mongo::database()
+            .await?
+            .collection::<Document>("tours")
+            .update_one(
+                doc! { "slug": tour_slug },
+                doc! {
+                    "$setOnInsert": {
+                        "slug": tour_slug,
+                        "title": form.title.trim(),
+                        "summary": summary,
+                        "description": description,
+                        "destination_slug": dest_slug,
+                        "tour_type": &form.tour_type,
+                        "estimated_duration": &form.duration_type,
+                        "published": true,
+                        "archived": false,
+                        "closed": false,
+                        "created_by": &account.id,
+                        "updated_at": laravel::now().to_string(),
+                    }
+                },
+            )
+            .upsert(true)
+            .await
+            .map_err(db_error)?;
+    }
     if form.published
-        && crate::services::public_catalog::detail("experiences", &form.experience_slug)
+        && crate::services::public_catalog::detail("tours", tour_slug)
             .await?
             .is_none()
     {
-        invalid!(experience_slug => "Choose a published experience before publishing.");
+        invalid!(experience_slug => "Select a published Impasug-ong destination or published tour before publishing.");
     }
     Ok(())
 }
@@ -118,10 +169,11 @@ pub async fn store(
 ) -> laravel::Result<Json<Value>> {
     guide(&account)?;
     validate(&form)?;
-    validate_experience(&form).await?;
+    ensure_tour_catalog_entry(&account, &form).await?;
     let slug = mongodb::bson::oid::ObjectId::new().to_hex();
     let activities = mongodb::bson::to_bson(&form.activities).map_err(|_| laravel::abort(422))?;
-    mongo::database().await?.collection::<Document>("itineraries").insert_one(doc! { "slug": &slug, "guide_id": &account.id, "title": form.title.trim(), "summary": form.instructions.chars().take(160).collect::<String>(), "experience_slug": &form.experience_slug, "tour_type": &form.tour_type, "duration_type": &form.duration_type, "meeting_point": form.meeting_point.trim(), "instructions": &form.instructions, "activities": activities, "published": form.published, "version": 1, "history": [], "updated_at": laravel::now().to_string() }).await.map_err(db_error)?;
+    let dest_slug = form.destination_slug.unwrap_or_default();
+    mongo::database().await?.collection::<Document>("itineraries").insert_one(doc! { "slug": &slug, "guide_id": &account.id, "title": form.title.trim(), "summary": form.instructions.chars().take(160).collect::<String>(), "experience_slug": form.experience_slug.trim(), "destination_slug": dest_slug.trim(), "tour_type": &form.tour_type, "duration_type": &form.duration_type, "meeting_point": form.meeting_point.trim(), "instructions": &form.instructions, "activities": activities, "published": form.published, "version": 1, "history": [], "updated_at": laravel::now().to_string() }).await.map_err(db_error)?;
     Ok(Json(json!({ "slug": slug })))
 }
 
@@ -132,7 +184,7 @@ pub async fn update(
 ) -> laravel::Result<Json<Value>> {
     guide(&account)?;
     validate(&form)?;
-    validate_experience(&form).await?;
+    ensure_tour_catalog_entry(&account, &form).await?;
     let collection = mongo::database().await?.collection::<Document>("itineraries");
     let filter = doc! { "slug": &slug, "guide_id": &account.id };
     let old = collection
@@ -142,8 +194,11 @@ pub async fn update(
         .ok_or_else(|| laravel::abort(404))?;
     let old_version = old.get_i32("version").unwrap_or(1);
     let activities = mongodb::bson::to_bson(&form.activities).map_err(|_| laravel::abort(422))?;
+    let dest_slug = form
+        .destination_slug
+        .unwrap_or_else(|| old.get_str("destination_slug").unwrap_or("").to_owned());
     let snapshot = doc! { "version": old_version, "title": old.get_str("title").unwrap_or(""), "activities": old.get("activities").cloned().unwrap_or(mongodb::bson::Bson::Array(vec![])), "published": old.get_bool("published").unwrap_or(false), "saved_at": laravel::now().to_string() };
-    let result = collection.update_one(doc! { "slug": &slug, "guide_id": &account.id, "version": old_version }, doc! { "$set": { "title": form.title.trim(), "summary": form.instructions.chars().take(160).collect::<String>(), "experience_slug": &form.experience_slug, "tour_type": &form.tour_type, "duration_type": &form.duration_type, "meeting_point": form.meeting_point.trim(), "instructions": &form.instructions, "activities": activities, "published": form.published, "updated_at": laravel::now().to_string() }, "$inc": { "version": 1 }, "$push": { "history": { "$each": [snapshot], "$slice": -20 } } }).await.map_err(db_error)?;
+    let result = collection.update_one(doc! { "slug": &slug, "guide_id": &account.id, "version": old_version }, doc! { "$set": { "title": form.title.trim(), "summary": form.instructions.chars().take(160).collect::<String>(), "experience_slug": form.experience_slug.trim(), "destination_slug": dest_slug.trim(), "tour_type": &form.tour_type, "duration_type": &form.duration_type, "meeting_point": form.meeting_point.trim(), "instructions": &form.instructions, "activities": activities, "published": form.published, "updated_at": laravel::now().to_string() }, "$inc": { "version": 1 }, "$push": { "history": { "$each": [snapshot], "$slice": -20 } } }).await.map_err(db_error)?;
     if result.matched_count == 0 {
         return Err(laravel::abort(409));
     }
